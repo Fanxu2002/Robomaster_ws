@@ -1,0 +1,57 @@
+relocalization:
+  ros__parameters:
+    database_dir: ''
+    audit_output_dir: ''
+    use_sim_time: false
+    auto_accept: true
+    publish_prior_tf: true
+    prior_frame: prior_map
+    world_frame: world
+    odom_frame: odom
+    scan_topic: /fr_slam/current_scan
+    odom_topic: /lidar_odometry
+    corrected_topic: /corrected_odometry
+    initial_top_k: 10
+    multi_hypothesis_initial: true
+    submap_radius_m: 30.0
+    voxel_m: 0.3
+    sample_interval_s: 0.9
+    max_median_fitness_m2: 0.045
+    min_mean_overlap: 0.8
+    max_se3_translation_scatter_m: 0.2
+    max_se3_rotation_scatter_deg: 2.0
+    initial_max_age_s: 8.0
+    tracking_enabled: true
+    tracking_registration: p2plane
+    tracking_hz: 0.5
+    tracking_correspondence_m: 0.6
+    tracking_max_fitness_m2: 0.05
+    tracking_min_overlap: 0.8
+    tracking_max_correction_m: 0.4
+    tracking_max_correction_deg: 5.0
+    tracking_failure_limit: 3
+    tracking_timeout_s: 10.0
+    continuous_lio_pose_enable: true
+    input_timeout_s: 3.0
+    diagnose_initial_candidates: false
+    relaxed_initial_test: false
+    sc_database_mode: unified
+    virtual_sc_database_dir: ''
+    icp_target_mode: global_map
+    prior_map_file: ''
+    multi_hypothesis_scoring: true
+    multi_geometric_decision: true
+    fixed_hypothesis_verification: true
+    multi_accept_mean_fit_m2: 0.025
+    sc_coverage_penalty_weight: 0.5
+    multi_accept_gap: 0.2
+    multi_min_frames: 2
+    multi_max_frames: 5
+    multi_max_misses: 2
+    single_scan_eval: false
+prior_map_publisher:
+  ros__parameters:
+    file_name: ''
+    tf_frame: prior_map
+    publishing_period_ms: 1000
+    use_sim_time: false

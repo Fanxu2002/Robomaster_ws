@@ -1,0 +1,392 @@
+#!/usr/bin/python3 -s
+
+"""Generate a complete V1 virtual Scan Context database."""
+
+import argparse
+import csv
+import json
+import math
+import re
+import struct
+import subprocess
+import tempfile
+
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+
+SC_CONFIG = {
+    "num_rings": 20,
+    "num_sectors": 60,
+    "min_radius": 1,
+    "max_radius": 30,
+    "min_valid_points": 100,
+    "min_occupied_sectors": 6,
+    "min_occupied_cells": 12,
+    "min_sector_coverage_ratio": 0.2,
+    "coverage_penalty_weight": 0.5,
+    "occupied_height_epsilon": 0.001,
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def read_csv(path):
+    with path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+
+    require(bool(rows), f"Empty CSV: {path}")
+
+    return rows
+
+
+def validate_binary(path, poses):
+
+    pose_by_id = {
+        int(row["id"]): row for row in poses
+    }
+
+    require(
+        len(pose_by_id) == len(poses),
+        "Duplicate virtual pose IDs"
+    )
+
+    with path.open("rb") as f:
+
+        require(
+            f.read(8) == b"FRSCDB01",
+            "Invalid binary magic"
+        )
+
+        version, rings, sectors, count = struct.unpack(
+            "<IIIQ", f.read(20)
+        )
+
+        require(version == 1, "Invalid version")
+        require(rings == 20, "Invalid ring count")
+        require(sectors == 60, "Invalid sector count")
+        require(count == len(poses), "Count mismatch")
+
+        expected_size = (
+            28 + count * (32 + rings * sectors * 4)
+        )
+
+        require(
+            path.stat().st_size == expected_size,
+            "Invalid binary file size"
+        )
+
+        ids = set()
+
+        for _ in range(count):
+
+            idx, npts, nsec, ncells = struct.unpack(
+                "<QQQQ", f.read(32)
+            )
+
+            require(
+                idx not in ids,
+                f"Duplicate descriptor ID: {idx}"
+            )
+
+            require(
+                idx in pose_by_id,
+                f"Missing pose for descriptor: {idx}"
+            )
+
+            pose = pose_by_id[idx]
+
+            require(
+                npts == int(pose["valid_points"])
+                and nsec == int(pose["occupied_sectors"])
+                and ncells == int(pose["occupied_cells"]),
+                f"Descriptor metadata mismatch: {idx}"
+            )
+
+            matrix = np.frombuffer(
+                f.read(rings * sectors * 4),
+                dtype="<f4"
+            )
+
+            require(
+                matrix.size == rings * sectors,
+                "Incomplete descriptor"
+            )
+
+            require(
+                np.isfinite(matrix).all(),
+                "Non-finite descriptor"
+            )
+
+            require(
+                (matrix >= 0).all(),
+                "Negative descriptor value"
+            )
+
+            ids.add(idx)
+
+        require(f.read(1) == b"", "Unexpected binary data")
+
+    require(ids == set(pose_by_id), "ID mismatch")
+
+    return count
+
+
+def create_icp_seeds(real_db, virtual_db, poses):
+
+    history = read_csv(
+        real_db / "keyframe_poses.csv"
+    )
+
+    xyz = np.array([
+        [float(row[k]) for k in ("x", "y", "z")]
+        for row in history
+    ])
+
+    xy = np.array([
+        [float(row[k]) for k in ("x", "y")]
+        for row in poses
+    ])
+
+    require(
+        np.isfinite(xyz).all(),
+        "Invalid historical poses"
+    )
+
+    require(
+        np.isfinite(xy).all(),
+        "Invalid virtual poses"
+    )
+
+    tree = cKDTree(xyz[:, :2])
+
+    distances, indices = tree.query(xy, k=1)
+
+    rows = []
+
+    for pose, distance, index in zip(
+        poses, distances, indices
+    ):
+
+        row = dict(pose)
+
+        row["z"] = float(xyz[index, 2])
+
+        row["nearest_history_id"] = (
+            history[index]["id"]
+        )
+
+        row["nearest_history_xy_m"] = float(distance)
+
+        rows.append(row)
+
+    output = virtual_db / "virtual_icp_seeds.csv"
+
+    with output.open("w", newline="") as f:
+
+        writer = csv.DictWriter(
+            f, fieldnames=list(rows[0])
+        )
+
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print("Real SC count:", len(history))
+    print("Virtual SC count:", len(rows))
+    print("Unified SC count:", len(history) + len(rows))
+
+    print(
+        "Nearest history median distance:",
+        float(np.median(distances))
+    )
+
+    print(
+        "Nearest history P95 distance:",
+        float(np.percentile(distances, 95))
+    )
+
+    print("[PASS] ICP seed generation")
+
+
+def main():
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--map",
+        required=True,
+        type=Path
+    )
+
+    parser.add_argument(
+        "--real-db",
+        required=True,
+        type=Path
+    )
+
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path
+    )
+
+    parser.add_argument(
+        "--step",
+        type=float,
+        default=3.0
+    )
+
+    parser.add_argument(
+        "--generator",
+        type=Path,
+        default=Path(__file__).absolute().with_name(
+            "generate_virtual_sc"
+        )
+    )
+
+    args = parser.parse_args()
+
+    prior_map = args.map.expanduser().resolve()
+    real_db = args.real_db.expanduser().resolve()
+    output = args.output.expanduser().absolute()
+    generator = args.generator.expanduser().resolve()
+
+    require(
+        math.isfinite(args.step) and args.step > 0,
+        "Grid step must be positive"
+    )
+
+    require(prior_map.is_file(), "Missing prior map")
+    require(generator.is_file(), "Missing C++ generator")
+
+    for name in (
+        "manifest.json",
+        "keyframe_poses.csv",
+        "sc_descriptors.bin",
+    ):
+        require(
+            (real_db / name).is_file(),
+            f"Missing Real SC resource: {name}"
+        )
+
+    require(
+        (real_db / "keyframes").is_dir(),
+        "Missing real keyframes directory"
+    )
+
+    require(
+        not output.exists() and not output.is_symlink(),
+        f"Output already exists: {output}"
+    )
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    # Generate into a temporary directory first.
+    # Publish the database only after validation succeeds.
+
+    with tempfile.TemporaryDirectory(
+        prefix=".virtual_sc_",
+        dir=output.parent
+    ) as temporary:
+
+        virtual_db = Path(temporary) / "database"
+
+        result = subprocess.run(
+            [
+                str(generator),
+                str(prior_map),
+                str(virtual_db),
+                str(args.step),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        print(result.stdout)
+
+        require(
+            result.returncode == 0,
+            "Virtual SC generation failed"
+        )
+
+        match = re.search(
+            r"Sampled centers:\s*(\d+)",
+            result.stdout
+        )
+
+        require(
+            match is not None,
+            "Missing generation statistics"
+        )
+
+        sampled = int(match.group(1))
+
+        poses = read_csv(
+            virtual_db / "virtual_poses.csv"
+        )
+
+        count = validate_binary(
+            virtual_db / "sc_descriptors.bin",
+            poses
+        )
+
+        require(
+            sampled >= count > 0,
+            "Invalid descriptor count"
+        )
+
+        print("[PASS] Binary descriptor validation")
+
+        create_icp_seeds(
+            real_db,
+            virtual_db,
+            poses
+        )
+
+        manifest = {
+            "format": "fr_slam_virtual_sc",
+            "version": 1,
+            "binary_encoding":
+                "little_endian_float32_row_major",
+            "descriptor_source":
+                "prior_map_sliding_window",
+            "grid_step_m": args.step,
+            "sampled_center_count": sampled,
+            "descriptor_count": count,
+            "invalid_descriptor_count": sampled - count,
+            "virtual_z_is_placeholder": True,
+            "scan_context": SC_CONFIG,
+        }
+
+        (virtual_db / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n"
+        )
+
+        print("[PASS] Manifest generated")
+
+        require(
+            not output.exists() and not output.is_symlink(),
+            "Output appeared during generation"
+        )
+
+        virtual_db.rename(output)
+
+    print("\n========== DATABASE READY ==========")
+    print("Prior map:", prior_map)
+    print("Real SC:", real_db)
+    print("Virtual SC:", output)
+
+    print("Sampled centers:", sampled)
+    print("Valid descriptors:", count)
+
+    print("Result: PASS")
+
+
+if __name__ == "__main__":
+    main()
