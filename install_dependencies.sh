@@ -2,7 +2,27 @@
 set -eo pipefail
 
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DISTRO="${1:-${ROS_DISTRO:-humble}}"
+DISTRO="${1:-${ROS_DISTRO:-}}"
+
+if [ -z "$DISTRO" ]; then
+    AVAILABLE=()
+
+    for d in humble jazzy; do
+        if [ -f "/opt/ros/$d/setup.bash" ]; then
+            AVAILABLE+=("$d")
+        fi
+    done
+
+    if [ "${#AVAILABLE[@]}" -eq 1 ]; then
+        DISTRO="${AVAILABLE[0]}"
+    else
+        echo "Please specify ROS2 humble or jazzy."
+        exit 1
+    fi
+fi
+
+echo "Selected ROS2 distribution: $DISTRO"
+
 
 case "$DISTRO" in
     humble|jazzy) ;;

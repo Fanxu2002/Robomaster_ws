@@ -62,13 +62,13 @@ An NVIDIA GPU and CUDA are not required.
 
 ## 4. Installation
 
-Install ROS2 Humble before proceeding.
+Install ROS2 Humble or Jazzy before proceeding. The scripts automatically detect the installed ROS2 distribution.
 
 Open a terminal in the workspace directory:
 
 ```bash
-bash install_dependencies.sh humble
-bash build.sh humble 2
+bash install_dependencies.sh
+bash build.sh
 source setup.bash
 ```
 
